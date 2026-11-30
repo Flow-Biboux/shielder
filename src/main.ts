@@ -297,7 +297,7 @@ function draw() {
   $("#app").innerHTML = `
     <div class="card"><b>Balances</b> <span class="mut">${esc(s.me)}</span><div id="bal" class="mut">loading…</div>
       <div class="mut">Your private receiving address (share it to be paid):</div><code>${hex(s.mine.toBytes())}</code>
-      <div class="row"><button id="refresh">Refresh</button></div></div>
+      <div class="row"><button id="refresh">Refresh</button><button id="disconnect">Disconnect</button></div></div>
     <div class="card"><b>Withdraw everything</b>
       <div class="mut">Searches your Shielder balance${NETWORK === "devnet" ? " and the sources below" : ""}, then withdraws all of it to your own wallet.</div>
       ${NETWORK === "devnet" ? `<label><input type="checkbox" id="ptxsim" checked style="display:inline;width:auto"> Old Private Tx Simulator</label>
@@ -316,12 +316,19 @@ function draw() {
   document.querySelectorAll("#app input").forEach(watch);
   if (NETWORK === "devnet") $("#addmsg").onclick = () => {
     const box = document.createElement("label");
-    box.innerHTML = 'sign text<textarea class="xmsg" rows="4" spellcheck="false"></textarea>';
+    box.innerHTML = 'sign text<textarea class="xmsg" rows="4" spellcheck="false"></textarea><button type="button">Remove</button>';
+    box.querySelector("button")!.onclick = (e) => { e.preventDefault(); box.remove(); voidSim(); };
     $("#xmsgs").append(box);
     watch(box.querySelector("textarea")!);
     voidSim();
   };
   $("#refresh").onclick = () => guard(() => refresh());
+  $("#disconnect").onclick = () => guard(async () => {
+    const conn = s!.conn;
+    // Forget the keys first, so a wallet that fails to disconnect cannot leave the session open.
+    s = null; pending = null; batch = []; out(""); draw();
+    await W.disconnect(conn);
+  });
   $("#all").onclick = () => guard(withdrawAll);
   $("#shield").onclick = () => guard(shield);
   $("#transfer").onclick = () => guard(transfer);

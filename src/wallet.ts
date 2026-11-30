@@ -14,6 +14,9 @@ export async function connect(wallet: WsWallet): Promise<Connected> {
   if (!account) throw new Error("wallet returned no account");
   return { wallet, account };
 }
+export async function disconnect(c: Connected): Promise<void> {
+  await c.wallet.features["standard:disconnect"]?.disconnect();
+}
 export async function signMessage(c: Connected, message: Uint8Array): Promise<Uint8Array> {
   const [o] = await c.wallet.features["solana:signMessage"].signMessage({ account: c.account, message });
   return new Uint8Array(o.signature);
