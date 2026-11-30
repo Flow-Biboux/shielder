@@ -6,6 +6,7 @@ main{max-width:720px;margin:0 auto;padding:20px 16px 60px}h1{font-size:22px;marg
 .mut{color:var(--mut);font-size:13px}.banner{background:var(--warn);border-radius:8px;padding:10px 12px;margin:12px 0;font-size:13px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin:10px 0}
 .row{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}label{display:block;font-size:12px;color:var(--mut);margin:8px 0}
+textarea{display:block;width:100%;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:12px ui-monospace,monospace}
 input{display:block;width:100%;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:inherit}
 button{padding:9px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;cursor:pointer}
 button.p{background:var(--acc);color:#fff;border-color:var(--acc)}

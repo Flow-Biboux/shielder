@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assertWithinCap, fromUnits, isAllowed, toUnits, unlockMessage, presetMessage } from "../src/lib.ts";
+import { assertWithinCap, fromUnits, isAllowed, toUnits, unlockMessage, presetMessage, customText } from "../src/lib.ts";
 // @ts-ignore plain JS module
 import { refusal } from "../lib/proxy-policy.js";
 
@@ -39,4 +39,11 @@ test("old simulator preset is pinned and devnet only", () => {
   assert.equal(presetMessage("ptxsim", "devnet"), "Private Tx Simulator (devnet)\n\nSign to unlock your private balance in this tab.\nThis is not a transaction and costs nothing.");
   assert.throws(() => presetMessage("ptxsim", "mainnet"));
   assert.equal(presetMessage("shielder", "devnet"), unlockMessage("devnet"));
+});
+
+test("extra sign texts: devnet only, standard derivation refused", () => {
+  assert.equal(customText("app.example\\n\\nunlock", "devnet"), "app.example\n\nunlock");
+  assert.equal(customText(" keep spaces ", "devnet"), " keep spaces ");
+  for (const bad of ["", "  ", "TSPP/derive/v1", "x tspp / derive/v1", "Shielder private balance v1 (mainnet)"]) assert.throws(() => customText(bad, "devnet"));
+  assert.throws(() => customText("app", "mainnet"));
 });

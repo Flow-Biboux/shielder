@@ -8,7 +8,7 @@ import {
 } from "@heliuslabs/spr";
 import { SignedTeePolicy } from "@heliuslabs/spr/client";
 import { ShieldedAddress } from "@heliuslabs/spr/keypair";
-import { assertWithinCap, fromUnits, isAllowed, presetMessage, toUnits, type Network, type Preset } from "./lib.ts";
+import { assertWithinCap, customText, fromUnits, isAllowed, presetMessage, toUnits, type Network } from "./lib.ts";
 import * as W from "./wallet.ts";
 
 const env = import.meta.env;
@@ -22,10 +22,14 @@ const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")
 const unhex = (h: string) => Uint8Array.from(h.match(/../g)!.map((x) => parseInt(x, 16)));
 const json = (v: unknown) => JSON.stringify(v, (_, x) => (typeof x === "bigint" ? x.toString() : x));
 
-interface Session { preset: Preset; conn: W.Connected; me: Address; ring: KeyPairSigner; keys: LocalKeys; mine: ShieldedAddress; wallet: Wallet }
+/** One private balance: the keys that come from one signed text. */
+interface Source { name: string; ring: KeyPairSigner; keys: LocalKeys; mine: ShieldedAddress; wallet: Wallet }
+interface Session extends Source { conn: W.Connected; me: Address; others: Map<string, Source> }
+interface Item { source: Source; mint: Address; amount: bigint; decimals: number; tx: Transaction }
 let client: Awaited<ReturnType<typeof createSprClient>>;
 let s: Session | null = null;
 let pending: { title: string; tx: Transaction } | null = null;
+let batch: Item[] = [];
 let busy = false;
 
 const out = (html: string) => { $("#out").innerHTML = html; };
@@ -52,13 +56,23 @@ async function mintInfo(mint: Address) {
 const label = (mint: Address) => (mint === SOL_MINT ? "SOL" : `${mint.slice(0, 4)}…${mint.slice(-4)}`);
 const capFor = (mint: Address, decimals: number) => toUnits(mint === SOL_MINT ? MAX_SOL : MAX_TOKEN, decimals);
 
-async function sync(slot?: bigint) {
+async function sync(slot?: bigint, source: Source = s!) {
   // The SDK reserves notes for 2 minutes whenever it builds a tx. A simulation must not lock them.
-  const w = s!.wallet as any;
+  const w = source.wallet as any;
   for (const r of w._activeReservations(BigInt(Date.now()))) w._releaseReservation(r.id);
-  await syncWallet({ client, wallet: s!.wallet, keys: s!.keys, ...(slot ? { config: { requireSlot: slot } } : {}) });
+  await syncWallet({ client, wallet: source.wallet, keys: source.keys, ...(slot ? { config: { requireSlot: slot } } : {}) });
 }
-const held = () => s!.wallet.balances().filter((b) => b.amount > 0n);
+const held = (source: Source = s!) => source.wallet.balances().filter((b) => b.amount > 0n);
+
+async function derive(name: string, sig: Uint8Array): Promise<Source> {
+  const seed = new Uint8Array(await crypto.subtle.digest("SHA-256", sig as BufferSource));
+  const owner = ShieldedKeypair.fromKeypair(SigningKey.fromEd25519Bytes(seed as never));
+  const ring = await createKeyPairSignerFromPrivateKeyBytes(seed);
+  const keys = LocalKeys.fromKeypair(owner, client.proofService);
+  const mine = keys.address();
+  seed.fill(0);
+  return { name, ring, keys, mine, wallet: new Wallet({ identity: mine }) };
+}
 
 async function refresh(slot?: bigint) {
   await sync(slot);
@@ -69,28 +83,22 @@ async function refresh(slot?: bigint) {
     <div>Private:</div><table>${rows.join("") || '<tr><td class="mut">nothing shielded yet</td></tr>'}</table>`;
 }
 
-async function connect(w: W.WsWallet, preset: Preset) {
+async function connect(w: W.WsWallet) {
   const conn = await W.connect(w);
   const me = address(conn.account.address);
   if (!isAllowed(ALLOWLIST, me, NETWORK)) throw new Error(`${me} is not on the tester list`);
-  const msg = new TextEncoder().encode(presetMessage(preset, NETWORK));
+  const msg = new TextEncoder().encode(presetMessage("shielder", NETWORK));
   out(`<div class="card">Your wallet asks you to sign a text message. It unlocks your private balance.</div>`);
   const sig = await W.signMessage(conn, msg);
   // A wallet whose signatures are not deterministic would lock funds forever. Check once per wallet.
-  const flag = `shielder-det:${NETWORK}:${preset === "shielder" ? "" : preset + ":"}${me}`;
+  const flag = `shielder-det:${NETWORK}:${me}`;
   let checked = false; try { checked = localStorage.getItem(flag) === "1"; } catch { /* storage blocked */ }
   if (!checked) {
     out(`<div class="card">Sign the same message once more: this checks your wallet always produces the same key.</div>`);
     if (hex(await W.signMessage(conn, msg)) !== hex(sig)) throw new Error("This wallet signs differently each time. Using it would lock your funds, so it is not supported.");
     try { localStorage.setItem(flag, "1"); } catch { /* ignore */ }
   }
-  const seed = new Uint8Array(await crypto.subtle.digest("SHA-256", sig as BufferSource));
-  const owner = ShieldedKeypair.fromKeypair(SigningKey.fromEd25519Bytes(seed as never));
-  const ring = await createKeyPairSignerFromPrivateKeyBytes(seed);
-  const keys = LocalKeys.fromKeypair(owner, client.proofService);
-  const mine = keys.address();
-  seed.fill(0);
-  s = { preset, conn, me, ring, keys, mine, wallet: new Wallet({ identity: mine }) };
+  s = { ...(await derive("Shielder", sig)), conn, me, others: new Map() };
   draw(); out("");
   await refresh();
 }
@@ -115,6 +123,7 @@ async function simulate(title: string, tx: Transaction, privateLine: string) {
     <tr><td>Compute units</td><td>${esc(r.unitsConsumed)}</td></tr></table>
     ${r.err ? `<div class="bad">${esc(json(r.err))}</div>` : ""}<pre>${esc((r.logs ?? []).slice(-6).join("\n"))}</pre>
     ${r.err ? "" : `<button class="p" id="send">Sign and send on ${NETWORK}</button>`}</div>`);
+  batch = [];
   pending = r.err ? null : { title, tx };
   if (!r.err) $("#send").onclick = () => guard(send);
 }
@@ -168,7 +177,6 @@ async function transfer() {
 }
 
 async function unshield(mint: Address, amount: bigint, to: Address) {
-  if (s!.preset !== "shielder" && to !== s!.me) throw new Error("an old balance can only be withdrawn to your own wallet");
   const i = await mintInfo(mint);
   assertWithinCap("unshield", amount, capFor(mint, i.decimals), to === s!.me);
   const have = s!.wallet.balance(mint).amount;
@@ -178,46 +186,143 @@ async function unshield(mint: Address, amount: bigint, to: Address) {
   await simulate(`unshield ${fromUnits(amount, i.decimals)} ${label(mint)} to ${to === s!.me ? "your wallet" : to.slice(0, 8) + "…"}`, tx, `${fromUnits(have, i.decimals)} → ${fromUnits(have - amount, i.decimals)}`);
 }
 
-/** One asset per transaction, tokens before SOL. Press again for the next one. */
-async function unshieldNext() {
-  await sync();
-  const all = held().sort((a, b) => Number(a.mint === SOL_MINT) - Number(b.mint === SOL_MINT));
-  if (!all.length) return out(`<div class="card">Nothing left to unshield.</div>`);
-  await unshield(all[0]!.mint, all[0]!.amount, s!.me);
+/** The texts to search besides Shielder. Validated before the wallet is asked to sign any of them. */
+function extraTexts(): [string, string][] {
+  if (NETWORK !== "devnet") return [];
+  const list: [string, string][] = [];
+  if ($<HTMLInputElement>("#ptxsim")?.checked) list.push(["Old Private Tx Simulator", presetMessage("ptxsim", NETWORK)]);
+  [...document.querySelectorAll<HTMLTextAreaElement>(".xmsg")].forEach((el, i) => {
+    if (el.value.trim()) list.push([`Your text ${i + 1}`, customText(el.value, NETWORK)]);
+  });
+  return list;
+}
+
+/** Search every source, then build and simulate one withdrawal to your own wallet per asset found. */
+async function withdrawAll() {
+  pending = null; batch = [];
+  const texts = extraTexts();
+  const sources: Source[] = [s!];
+  for (const [name, text] of texts) {
+    let source = s!.others.get(text);
+    if (!source) {
+      out(`<div class="card">Sign to search "${esc(name)}":<pre>${esc(text)}</pre></div>`);
+      s!.others.set(text, (source = await derive(name, await W.signMessage(s!.conn, new TextEncoder().encode(text)))));
+    }
+    if (!sources.some((x) => hex(x.mine.toBytes()) === hex(source.mine.toBytes()))) sources.push(source);
+  }
+  const rows: string[] = [], items: Item[] = [];
+  const row = (a: string, b: string, c: string) => rows.push(`<tr><td>${esc(a)}</td><td>${esc(b)}</td><td>${c}</td></tr>`);
+  const bad = (e: any) => `<span class="bad">${esc(e?.message ?? e)}${e?.code ? ` (${esc(e.code)})` : ""}</span>`;
+  for (const source of sources) {
+    out(`<div class="card">Searching "${esc(source.name)}" and building proofs…</div>`);
+    try { await sync(undefined, source); } catch (e) { row(source.name, "could not read", bad(e)); continue; }
+    const found = held(source).sort((a, b) => Number(a.mint === SOL_MINT) - Number(b.mint === SOL_MINT));
+    if (!found.length) row(source.name, "nothing found", "");
+    for (const b of found) {
+      try {
+        const i = await mintInfo(b.mint), what = `${fromUnits(b.amount, i.decimals)} ${label(b.mint)}`;
+        try {
+          const tx = await buildWithdrawalTransaction({ client, wallet: source.wallet, keys: source.keys, feePayer: s!.me, recipient: s!.me, amount: b.amount, ...(b.mint === SOL_MINT ? {} : { asset: b.mint, splTokenProgram: i.program! }) });
+          const r = (await client.solanaRpc.simulateTransaction(getBase64EncodedWireTransaction(tx), { encoding: "base64", sigVerify: false, replaceRecentBlockhash: true, commitment: "confirmed" }).send()).value;
+          if (r.err) row(source.name, what, bad("simulation failed: " + json(r.err)));
+          else { items.push({ source, mint: b.mint, amount: b.amount, decimals: i.decimals, tx }); row(source.name, what, '<span class="ok">simulation OK</span>'); }
+        } catch (e) { row(source.name, what, bad(e)); }
+      } catch (e) { row(source.name, label(b.mint), bad(e)); }
+    }
+  }
+  batch = items;
+  out(`<div class="card"><b>Withdraw everything to your wallet</b> <code>${esc(s!.me)}</code><table>${rows.join("")}</table>
+    <div class="mut">One transaction per asset, one approval in your wallet. Each was simulated on its own.</div>
+    ${items.length ? `<button class="p" id="sendall">Sign all ${items.length} and send on ${NETWORK}</button>` : ""}</div>`);
+  if (items.length) $("#sendall").onclick = () => guard(sendAll);
+}
+
+async function sendAll() {
+  const items = batch; batch = [];
+  if (!items.length) return;
+  out(`<div class="card">Approve ${items.length} transaction(s) in your wallet.</div>`);
+  const enc = getTransactionEncoder(), dec = getTransactionDecoder();
+  const returned = await W.signTransactions(s!.conn, items.map((x) => new Uint8Array(enc.encode(x.tx))), NETWORK);
+  // Check every one before sending any.
+  const signed: any[] = returned.map((bytes, n) => {
+    const t: any = dec.decode(bytes);
+    if (hex(new Uint8Array(t.messageBytes)) !== hex(new Uint8Array(items[n]!.tx.messageBytes))) throw new Error("The wallet changed a transaction, so what you simulated is not what would be sent. Nothing was sent.");
+    return t;
+  });
+  const lines: string[] = [];
+  const show = (extra = "") => out(`<div class="card">${lines.join("<br>")}${extra}</div>`);
+  let last: bigint | undefined;
+  for (const [n, item] of items.entries()) {
+    const what = esc(`${fromUnits(item.amount, item.decimals)} ${label(item.mint)} (${item.source.name})`);
+    let link = "";
+    try {
+      let t = signed[n];
+      const ring = item.source.ring;
+      if (ring.address in t.signatures && !t.signatures[ring.address]) t = await kitSign([ring.keyPair], t);
+      const sig = getSignatureFromTransaction(t);
+      link = `<a target="_blank" rel="noreferrer" href="https://orbmarkets.io/tx/${esc(sig)}${NETWORK === "devnet" ? "?cluster=devnet" : ""}">${esc(sig.slice(0, 16))}…</a>`;
+      show(`<br>Sending ${what}: ${link}`);
+      await client.solanaRpc.sendTransaction(getBase64EncodedWireTransaction(t), { encoding: "base64", preflightCommitment: "confirmed" }).send();
+      last = await client.confirmTransaction(sig);
+      lines.push(`<span class="ok">Landed</span> ${what}: ${link}`);
+    } catch (e: any) {
+      lines.push(`<span class="bad">Not confirmed</span> ${what}: ${esc(e?.message ?? e)} ${link ? `Check ${link} before retrying.` : ""}`);
+    }
+    show();
+  }
+  await refresh(last);
+}
+
+function showWallets(ws: W.WsWallet[]) {
+  const box = $("#wallets");
+  box.hidden = false;
+  if (!ws.length) {
+    box.innerHTML = '<span class="mut">No compatible wallet found.</span>';
+    return;
+  }
+  box.innerHTML = ws.map((w, i) => `<button data-w="${i}">${esc(w.name)}</button>`).join("");
+  box.querySelectorAll<HTMLElement>("[data-w]").forEach((b) => (b.onclick = () => guard(() => connect(ws[Number(b.dataset.w)]!))));
 }
 
 function draw() {
   if (!s) {
     const ws = W.wallets();
-    const buttons = (preset: Preset, cls: string) =>
-      ws.map((w, i) => `<button class="${cls}" data-w="${i}" data-preset="${preset}">${esc(w.name)}</button>`).join("") || '<span class="mut">No compatible wallet found.</span>';
-    $("#app").innerHTML = `<div class="card"><b>Connect a wallet</b> <span class="mut">set it to ${NETWORK}</span><div class="row">${buttons("shielder", "p")}</div></div>${
-      NETWORK === "devnet" ? `<div class="card"><b>Recover a balance from the old Private Tx Simulator</b>
-        <div class="mut">Your wallet will show the old app's message. Withdraw to your own wallet only.</div><div class="row">${buttons("ptxsim", "")}</div></div>` : ""}`;
-    document.querySelectorAll<HTMLElement>("[data-w]").forEach((b) => (b.onclick = () => guard(() => connect(ws[Number(b.dataset.w)]!, b.dataset.preset as Preset))));
-    return;
-  }
-  if (s.preset === "ptxsim") {
-    $("#app").innerHTML = `
-      <div class="card"><b>Old simulator balance</b> <span class="mut">${esc(s.me)}</span><div id="bal" class="mut">loading…</div>
-        <div class="row"><button id="refresh">Refresh</button><button class="p" id="all">Simulate withdrawal to my wallet (one asset at a time)</button><button id="back">Back</button></div></div>`;
-    $("#refresh").onclick = () => guard(() => refresh());
-    $("#all").onclick = () => guard(unshieldNext);
-    $("#back").onclick = () => location.reload();
+    $("#app").innerHTML = `<div class="card"><button class="p" id="connect">Connect wallet</button> <span class="mut">set it to ${NETWORK}</span><div id="wallets" class="row" hidden></div></div>`;
+    $("#connect").onclick = () => {
+      if (ws.length === 1) { guard(() => connect(ws[0]!)); return; }
+      showWallets(ws);
+    };
     return;
   }
   $("#app").innerHTML = `
     <div class="card"><b>Balances</b> <span class="mut">${esc(s.me)}</span><div id="bal" class="mut">loading…</div>
       <div class="mut">Your private receiving address (share it to be paid):</div><code>${hex(s.mine.toBytes())}</code>
-      <div class="row"><button id="refresh">Refresh</button><button id="all">Unshield everything (one asset at a time)</button></div></div>
-    <div class="card"><b>Move funds</b>
+      <div class="row"><button id="refresh">Refresh</button></div></div>
+    <div class="card"><b>Withdraw everything</b>
+      <div class="mut">Searches your Shielder balance${NETWORK === "devnet" ? " and the sources below" : ""}, then withdraws all of it to your own wallet.</div>
+      ${NETWORK === "devnet" ? `<label><input type="checkbox" id="ptxsim" checked style="display:inline;width:auto"> Old Private Tx Simulator</label>
+      <div id="xmsgs"></div><button id="addmsg">Add another app's sign text</button>
+      <div class="mut">Paste the whole message that app asked you to sign, domain included, character for character. Only works for apps that build keys the same way. Never paste a text someone sent you.</div>` : ""}
+      <div class="row"><button class="p" id="all">Search and simulate</button></div></div>
+    <div class="card"><b>Move funds</b> <span class="mut">(Shielder balance)</span>
       <label>token mint (empty = SOL)<input id="mint"></label>
       <label>amount<input id="amt" inputmode="decimal" placeholder="0.01"></label>
       <label>recipient (for send: a Shielder receiving address or a registered Solana address; for unshield: empty = you)<input id="to"></label>
       <div class="row"><button class="p" id="shield">Simulate shield</button><button class="p" id="transfer">Simulate send</button><button class="p" id="unshield">Simulate unshield</button></div>
       <div class="mut">Beta cap per operation: ${esc(MAX_SOL)} SOL or ${esc(MAX_TOKEN)} tokens. Unshielding to your own wallet is not capped.</div></div>`;
+  // Any edit voids the last simulation.
+  const voidSim = () => { if (pending || batch.length) { pending = null; batch = []; out(""); } };
+  const watch = (el: Element) => el.addEventListener("input", voidSim);
+  document.querySelectorAll("#app input").forEach(watch);
+  if (NETWORK === "devnet") $("#addmsg").onclick = () => {
+    const box = document.createElement("label");
+    box.innerHTML = 'sign text<textarea class="xmsg" rows="4" spellcheck="false"></textarea>';
+    $("#xmsgs").append(box);
+    watch(box.querySelector("textarea")!);
+    voidSim();
+  };
   $("#refresh").onclick = () => guard(() => refresh());
-  $("#all").onclick = () => guard(unshieldNext);
+  $("#all").onclick = () => guard(withdrawAll);
   $("#shield").onclick = () => guard(shield);
   $("#transfer").onclick = () => guard(transfer);
   $("#unshield").onclick = () => guard(async () => {
@@ -225,8 +330,6 @@ function draw() {
     const mint = mintField(), i = await mintInfo(mint);
     await unshield(mint, toUnits(val("#amt"), i.decimals), val("#to") ? address(val("#to")) : s!.me);
   });
-  // Any edit voids the last simulation.
-  document.querySelectorAll("#app input").forEach((el) => el.addEventListener("input", () => { if (pending) { pending = null; out(""); } }));
 }
 
 async function init() {

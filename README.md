@@ -36,7 +36,8 @@ Shield, unshield and privately send on Solana Privacy Rings. **Unaudited beta.**
 - Allowlist and cap are UI limits, not security: the on-chain program is open to anyone.
 - Proxy rate limit and origin check are best effort.
 
-## Recovering an old simulator balance (devnet)
-The first screen on devnet has a second set of wallet buttons. It signs the old Private Tx Simulator message and only allows
-withdrawal to your own wallet. It does not cover that app's throwaway-key button, or Solflare / standard-derivation balances.
-Not yet run against a real balance.
+## Withdraw everything
+After connecting, "Search and simulate" looks at the Shielder balance and, on devnet, the old Private Tx Simulator and any
+extra sign texts you paste. It then withdraws all of it to your own wallet: one transaction per asset, one wallet approval.
+Extra texts only match apps that derive keys as SHA-256(signature). The standard TSPP/derive/v1 text is refused.
+Not yet run against a real balance, and not all wallets may sign several transactions at once.

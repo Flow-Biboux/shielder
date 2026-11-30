@@ -18,6 +18,12 @@ export async function signMessage(c: Connected, message: Uint8Array): Promise<Ui
   const [o] = await c.wallet.features["solana:signMessage"].signMessage({ account: c.account, message });
   return new Uint8Array(o.signature);
 }
+/** One approval for several transactions (Wallet Standard accepts several inputs). */
+export async function signTransactions(c: Connected, transactions: Uint8Array[], network: string): Promise<Uint8Array[]> {
+  const o = await c.wallet.features["solana:signTransaction"].signTransaction(...transactions.map((transaction) => ({ account: c.account, transaction, chain: `solana:${network}` })));
+  if (o.length !== transactions.length) throw new Error(`the wallet signed ${o.length} of ${transactions.length} transactions. Nothing was sent`);
+  return o.map((x: any) => new Uint8Array(x.signedTransaction));
+}
 export async function signTransaction(c: Connected, transaction: Uint8Array, network: string): Promise<Uint8Array> {
   const [o] = await c.wallet.features["solana:signTransaction"].signTransaction({ account: c.account, transaction, chain: `solana:${network}` });
   return new Uint8Array(o.signedTransaction);

@@ -43,3 +43,13 @@ export function presetMessage(preset: Preset, network: Network): string {
   if (network !== "devnet") throw new Error("the old simulator balance exists on devnet only");
   return PTXSIM_MESSAGE;
 }
+
+/** A sign text typed by the tester, to search another app's balance. Withdraw only, devnet only. */
+export function customText(raw: string, network: Network): string {
+  if (network !== "devnet") throw new Error("extra sign texts are devnet only");
+  const text = raw.replace(/\\n/g, "\n"); // a typed \n means a new line
+  if (!text.trim()) throw new Error("empty sign text");
+  if (/TSPP\s*\/\s*derive/i.test(text)) throw new Error("that is the standard wallet derivation: a website must not ask for it. Use the local tool");
+  if (/^\s*Shielder private balance/i.test(text)) throw new Error("that is a Shielder unlock text: connect normally instead");
+  return text;
+}
