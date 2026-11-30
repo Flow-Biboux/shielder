@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { assertWithinCap, fromUnits, isAllowed, toUnits, unlockMessage } from "../src/lib.ts";
+import { assertWithinCap, fromUnits, isAllowed, toUnits, unlockMessage, presetMessage } from "../src/lib.ts";
 // @ts-ignore plain JS module
 import { refusal } from "../lib/proxy-policy.js";
 
@@ -33,4 +33,10 @@ test("proxy allowlist", () => {
   assert.ok(refusal("v0/addresses", "GET", "", []));
   assert.ok(refusal("v1/spr/../..", "GET", "", []));
   assert.equal(refusal("v1/spr/prove/x", "POST", "", []), null);
+});
+
+test("old simulator preset is pinned and devnet only", () => {
+  assert.equal(presetMessage("ptxsim", "devnet"), "Private Tx Simulator (devnet)\n\nSign to unlock your private balance in this tab.\nThis is not a transaction and costs nothing.");
+  assert.throws(() => presetMessage("ptxsim", "mainnet"));
+  assert.equal(presetMessage("shielder", "devnet"), unlockMessage("devnet"));
 });

@@ -8,7 +8,7 @@ import {
 } from "@heliuslabs/spr";
 import { SignedTeePolicy } from "@heliuslabs/spr/client";
 import { ShieldedAddress } from "@heliuslabs/spr/keypair";
-import { assertWithinCap, fromUnits, isAllowed, toUnits, unlockMessage, type Network } from "./lib.ts";
+import { assertWithinCap, fromUnits, isAllowed, presetMessage, toUnits, type Network, type Preset } from "./lib.ts";
 import * as W from "./wallet.ts";
 
 const env = import.meta.env;
@@ -22,7 +22,7 @@ const hex = (b: Uint8Array) => [...b].map((x) => x.toString(16).padStart(2, "0")
 const unhex = (h: string) => Uint8Array.from(h.match(/../g)!.map((x) => parseInt(x, 16)));
 const json = (v: unknown) => JSON.stringify(v, (_, x) => (typeof x === "bigint" ? x.toString() : x));
 
-interface Session { conn: W.Connected; me: Address; ring: KeyPairSigner; keys: LocalKeys; mine: ShieldedAddress; wallet: Wallet }
+interface Session { preset: Preset; conn: W.Connected; me: Address; ring: KeyPairSigner; keys: LocalKeys; mine: ShieldedAddress; wallet: Wallet }
 let client: Awaited<ReturnType<typeof createSprClient>>;
 let s: Session | null = null;
 let pending: { title: string; tx: Transaction } | null = null;
@@ -69,15 +69,15 @@ async function refresh(slot?: bigint) {
     <div>Private:</div><table>${rows.join("") || '<tr><td class="mut">nothing shielded yet</td></tr>'}</table>`;
 }
 
-async function connect(w: W.WsWallet) {
+async function connect(w: W.WsWallet, preset: Preset) {
   const conn = await W.connect(w);
   const me = address(conn.account.address);
   if (!isAllowed(ALLOWLIST, me, NETWORK)) throw new Error(`${me} is not on the tester list`);
-  const msg = new TextEncoder().encode(unlockMessage(NETWORK));
+  const msg = new TextEncoder().encode(presetMessage(preset, NETWORK));
   out(`<div class="card">Your wallet asks you to sign a text message. It unlocks your private balance.</div>`);
   const sig = await W.signMessage(conn, msg);
   // A wallet whose signatures are not deterministic would lock funds forever. Check once per wallet.
-  const flag = `shielder-det:${NETWORK}:${me}`;
+  const flag = `shielder-det:${NETWORK}:${preset === "shielder" ? "" : preset + ":"}${me}`;
   let checked = false; try { checked = localStorage.getItem(flag) === "1"; } catch { /* storage blocked */ }
   if (!checked) {
     out(`<div class="card">Sign the same message once more: this checks your wallet always produces the same key.</div>`);
@@ -90,7 +90,7 @@ async function connect(w: W.WsWallet) {
   const keys = LocalKeys.fromKeypair(owner, client.proofService);
   const mine = keys.address();
   seed.fill(0);
-  s = { conn, me, ring, keys, mine, wallet: new Wallet({ identity: mine }) };
+  s = { preset, conn, me, ring, keys, mine, wallet: new Wallet({ identity: mine }) };
   draw(); out("");
   await refresh();
 }
@@ -168,6 +168,7 @@ async function transfer() {
 }
 
 async function unshield(mint: Address, amount: bigint, to: Address) {
+  if (s!.preset !== "shielder" && to !== s!.me) throw new Error("an old balance can only be withdrawn to your own wallet");
   const i = await mintInfo(mint);
   assertWithinCap("unshield", amount, capFor(mint, i.decimals), to === s!.me);
   const have = s!.wallet.balance(mint).amount;
@@ -188,9 +189,21 @@ async function unshieldNext() {
 function draw() {
   if (!s) {
     const ws = W.wallets();
-    $("#app").innerHTML = `<div class="card"><b>Connect a wallet</b> <span class="mut">set it to ${NETWORK}</span><div class="row">${
-      ws.map((w, i) => `<button class="p" data-w="${i}">${esc(w.name)}</button>`).join("") || '<span class="mut">No compatible wallet found.</span>'}</div></div>`;
-    document.querySelectorAll<HTMLElement>("[data-w]").forEach((b) => (b.onclick = () => guard(() => connect(ws[Number(b.dataset.w)]!))));
+    const buttons = (preset: Preset, cls: string) =>
+      ws.map((w, i) => `<button class="${cls}" data-w="${i}" data-preset="${preset}">${esc(w.name)}</button>`).join("") || '<span class="mut">No compatible wallet found.</span>';
+    $("#app").innerHTML = `<div class="card"><b>Connect a wallet</b> <span class="mut">set it to ${NETWORK}</span><div class="row">${buttons("shielder", "p")}</div></div>${
+      NETWORK === "devnet" ? `<div class="card"><b>Recover a balance from the old Private Tx Simulator</b>
+        <div class="mut">Your wallet will show the old app's message. Withdraw to your own wallet only.</div><div class="row">${buttons("ptxsim", "")}</div></div>` : ""}`;
+    document.querySelectorAll<HTMLElement>("[data-w]").forEach((b) => (b.onclick = () => guard(() => connect(ws[Number(b.dataset.w)]!, b.dataset.preset as Preset))));
+    return;
+  }
+  if (s.preset === "ptxsim") {
+    $("#app").innerHTML = `
+      <div class="card"><b>Old simulator balance</b> <span class="mut">${esc(s.me)}</span><div id="bal" class="mut">loading…</div>
+        <div class="row"><button id="refresh">Refresh</button><button class="p" id="all">Simulate withdrawal to my wallet (one asset at a time)</button><button id="back">Back</button></div></div>`;
+    $("#refresh").onclick = () => guard(() => refresh());
+    $("#all").onclick = () => guard(unshieldNext);
+    $("#back").onclick = () => location.reload();
     return;
   }
   $("#app").innerHTML = `

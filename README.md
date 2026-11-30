@@ -35,3 +35,8 @@ Shield, unshield and privately send on Solana Privacy Rings. **Unaudited beta.**
 - Simulation: public SOL comes from `simulateTransaction`; private amounts are computed from the request, not decrypted.
 - Allowlist and cap are UI limits, not security: the on-chain program is open to anyone.
 - Proxy rate limit and origin check are best effort.
+
+## Recovering an old simulator balance (devnet)
+The first screen on devnet has a second set of wallet buttons. It signs the old Private Tx Simulator message and only allows
+withdrawal to your own wallet. It does not cover that app's throwaway-key button, or Solflare / standard-derivation balances.
+Not yet run against a real balance.

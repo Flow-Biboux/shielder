@@ -33,3 +33,13 @@ export function isAllowed(list: string, wallet: string, network: Network): boole
 export function unlockMessage(network: Network): string {
   return `Shielder private balance v1 (${network})\n\nWARNING: whoever gets this signature can spend your Shielder private balance.\nOnly sign this on the Shielder site. This is not a transaction.`;
 }
+
+/** "ptxsim" reopens balances made with the old devnet Private Tx Simulator. Withdraw only. */
+export type Preset = "shielder" | "ptxsim";
+/** Must stay byte for byte what the old app asked wallets to sign. */
+const PTXSIM_MESSAGE = "Private Tx Simulator (devnet)\n\nSign to unlock your private balance in this tab.\nThis is not a transaction and costs nothing.";
+export function presetMessage(preset: Preset, network: Network): string {
+  if (preset === "shielder") return unlockMessage(network);
+  if (network !== "devnet") throw new Error("the old simulator balance exists on devnet only");
+  return PTXSIM_MESSAGE;
+}
