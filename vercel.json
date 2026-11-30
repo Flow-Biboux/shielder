@@ -1,0 +1,14 @@
+{
+  "framework": "vite",
+  "rewrites": [
+    { "source": "/rpc/:path*", "destination": "/api/rpc?p=:path*" },
+    { "source": "/rpc", "destination": "/api/rpc" }
+  ],
+  "headers": [
+    { "source": "/(.*)", "headers": [
+      { "key": "Content-Security-Policy", "value": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' data: https://*.cloudfront.net; frame-ancestors 'none'; base-uri 'none'; form-action 'none'" },
+      { "key": "Referrer-Policy", "value": "no-referrer" },
+      { "key": "X-Content-Type-Options", "value": "nosniff" }
+    ] }
+  ]
+}
