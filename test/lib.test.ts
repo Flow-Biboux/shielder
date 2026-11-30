@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { assertWithinCap, fromUnits, isAllowed, toUnits, unlockMessage, presetMessage, customText } from "../src/lib.ts";
 // @ts-ignore plain JS module
-import { refusal } from "../lib/proxy-policy.js";
+import { refusal, route } from "../lib/proxy-policy.js";
 
 test("amounts", () => {
   assert.equal(toUnits("0.05", 9), 50_000_000n);
@@ -17,7 +17,8 @@ test("allowlist fails closed on mainnet", () => {
   assert.equal(isAllowed("", "A", "mainnet"), false);
   assert.equal(isAllowed("", "A", "devnet"), true);
   assert.equal(isAllowed("A, B", "B", "mainnet"), true);
-  assert.equal(isAllowed("A", "C", "devnet"), false);
+  assert.equal(isAllowed("A", "C", "devnet"), true);
+  assert.equal(isAllowed("A", "C", "mainnet"), false);
 });
 test("unlock message is pinned: changing it would orphan every private balance", () => {
   assert.equal(unlockMessage("devnet"), "Shielder private balance v1 (devnet)\n\nWARNING: whoever gets this signature can spend your Shielder private balance.\nOnly sign this on the Shielder site. This is not a transaction.");
@@ -46,4 +47,13 @@ test("extra sign texts: devnet only, standard derivation refused", () => {
   assert.equal(customText(" keep spaces ", "devnet"), " keep spaces ");
   for (const bad of ["", "  ", "TSPP/derive/v1", "x tspp / derive/v1", "Shielder private balance v1 (mainnet)"]) assert.throws(() => customText(bad, "devnet"));
   assert.throws(() => customText("app", "mainnet"));
+});
+
+test("proxy routes per network, mainnet off until opted in", () => {
+  assert.deepEqual(route("mainnet/v1/spr", {}), { network: "mainnet", path: "v1/spr", open: false });
+  assert.equal(route("mainnet", { VITE_ALLOWLIST: "A" }).open, true);
+  assert.equal(route("mainnet", { VITE_ALLOWLIST: "  " }).open, false);
+  assert.deepEqual(route("devnet", { VITE_NETWORK: "mainnet" }), { network: "devnet", path: "", open: true });
+  assert.deepEqual(route("", {}), { network: "devnet", path: "", open: true });
+  assert.equal(route("mainnetx", {}).path, "mainnetx"); // falls through to the path refusal
 });

@@ -21,10 +21,10 @@ export function assertWithinCap(kind: "shield" | "transfer" | "unshield", amount
   if (kind === "unshield" && toSelf) return;
   if (amount > cap) throw new Error(`above the beta cap for ${kind}`);
 }
-/** Fails closed on mainnet. A UI gate only: the on-chain program is permissionless. */
+/** Devnet is open. Mainnet only for listed wallets, nobody if the list is empty. A UI gate only: the on-chain program is permissionless. */
 export function isAllowed(list: string, wallet: string, network: Network): boolean {
   const l = list.split(",").map((s) => s.trim()).filter(Boolean);
-  return l.length ? l.includes(wallet) : network === "devnet";
+  return network === "devnet" || l.includes(wallet);
 }
 /**
  * The private balance is derived from the signature over this text.

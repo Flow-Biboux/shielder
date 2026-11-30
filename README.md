@@ -17,7 +17,7 @@ Shield, unshield and privately send on Solana Privacy Rings. **Unaudited beta.**
 |---|---|---|
 | HELIUS_API_KEY | key | a separate key |
 | VITE_NETWORK | devnet | mainnet |
-| VITE_ALLOWLIST | empty | tester wallets (empty blocks everyone) |
+| VITE_ALLOWLIST | wallets allowed on mainnet (empty = mainnet off) | tester wallets |
 | VITE_MAX_SOL / VITE_MAX_TOKEN | default | default |
 
 `VITE_*` values are baked in at build time: redeploy after changing them.
@@ -41,3 +41,7 @@ After connecting, "Search and simulate" looks at the Shielder balance and, on de
 extra sign texts you paste. It then withdraws all of it to your own wallet: one transaction per asset, one wallet approval.
 Extra texts only match apps that derive keys as SHA-256(signature). The standard TSPP/derive/v1 text is refused.
 Not yet run against a real balance, and not all wallets may sign several transactions at once.
+
+## Network switch
+The page has a devnet / mainnet selector. VITE_NETWORK is only the default. Devnet is open. Mainnet needs the wallet in
+VITE_ALLOWLIST, and the proxy refuses mainnet while that list is empty (unless VITE_NETWORK=mainnet). Mainnet is untested.

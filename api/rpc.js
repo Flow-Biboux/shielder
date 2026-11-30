@@ -1,6 +1,6 @@
 // Same-origin proxy. Adds the Helius key server-side so it never reaches the browser.
 import { SHIELDED_POOL_PROGRAM_ID, USER_REGISTRY_PROGRAM_ID } from "@heliuslabs/spr/interface";
-import { refusal } from "../lib/proxy-policy.js";
+import { refusal, route } from "../lib/proxy-policy.js";
 
 const MAX_BODY = 1_000_000;
 const hits = new Map(); // best effort only: per server instance
@@ -18,15 +18,15 @@ function reply(res, status, error) {
 export default async function handler(req, res) {
   const key = process.env.HELIUS_API_KEY;
   if (!key) return reply(res, 500, "HELIUS_API_KEY is not set");
-  const network = process.env.VITE_NETWORK === "mainnet" ? "mainnet" : "devnet";
   // Stops other websites from using the proxy in a visitor's browser. A script can fake this header.
   const origin = req.headers.origin;
   if (origin) { try { if (new URL(origin).host !== req.headers.host) return reply(res, 403, "wrong origin"); } catch { return reply(res, 403, "wrong origin"); } }
   if (limited(String(req.headers["x-forwarded-for"] ?? req.socket?.remoteAddress ?? "?").split(",")[0])) return reply(res, 429, "too many requests");
 
   const u = new URL(req.url, "http://x");
-  const path = (u.searchParams.get("p") ?? "").replace(/^\/+|\/+$/g, "");
+  const { network, path, open } = route((u.searchParams.get("p") ?? "").replace(/^\/+|\/+$/g, ""), process.env);
   u.searchParams.delete("p");
+  if (!open) return reply(res, 403, "mainnet is off: set VITE_ALLOWLIST to the tester wallets");
   let body = Buffer.alloc(0); // raw bytes: prover requests are encrypted binary
   if (req.method !== "GET" && req.method !== "HEAD") {
     const chunks = []; let size = 0;

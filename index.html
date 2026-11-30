@@ -1,7 +1,8 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Shielder</title><link rel="stylesheet" href="/src/style.css"></head><body><main>
-<h1>Shielder <span class="mut" id="net"></span></h1>
+<h1>Shielder <select id="net" aria-label="network"><option value="devnet">devnet</option><option value="mainnet">mainnet</option></select></h1>
+<div class="banner bad" id="real" hidden>MAINNET: real money. Never tested on mainnet. Try a very small amount first.</div>
 <div class="banner"><b>Unaudited beta.</b> Amounts are private, wallet addresses are not. This balance is separate from Solflare or Jupiter private balances. Proofs are made by Helius's attested prover.</div>
 <div id="app"></div><div id="out"></div>
 <script type="module" src="/src/main.ts"></script>

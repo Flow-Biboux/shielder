@@ -12,7 +12,14 @@ import { assertWithinCap, customText, fromUnits, isAllowed, presetMessage, toUni
 import * as W from "./wallet.ts";
 
 const env = import.meta.env;
-const NETWORK: Network = env.VITE_NETWORK === "mainnet" ? "mainnet" : "devnet";
+const NET_KEY = "shielder-network";
+function chosenNetwork(): Network {
+  let saved: string | null = null;
+  try { saved = localStorage.getItem(NET_KEY); } catch { /* storage blocked */ }
+  const n = saved ?? env.VITE_NETWORK;
+  return n === "mainnet" ? "mainnet" : "devnet";
+}
+const NETWORK = chosenNetwork();
 const MAX_SOL = env.VITE_MAX_SOL || "0.05", MAX_TOKEN = env.VITE_MAX_TOKEN || "5", ALLOWLIST = env.VITE_ALLOWLIST || "";
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector(s) as T;
@@ -86,7 +93,7 @@ async function refresh(slot?: bigint) {
 async function connect(w: W.WsWallet) {
   const conn = await W.connect(w);
   const me = address(conn.account.address);
-  if (!isAllowed(ALLOWLIST, me, NETWORK)) throw new Error(`${me} is not on the tester list`);
+  if (!isAllowed(ALLOWLIST, me, NETWORK)) throw new Error(`${me} is not on the mainnet tester list (VITE_ALLOWLIST)`);
   const msg = new TextEncoder().encode(presetMessage("shielder", NETWORK));
   out(`<div class="card">Your wallet asks you to sign a text message. It unlocks your private balance.</div>`);
   const sig = await W.signMessage(conn, msg);
@@ -340,12 +347,19 @@ function draw() {
 }
 
 async function init() {
-  $("#net").textContent = NETWORK;
+  const pick = $<HTMLSelectElement>("#net");
+  pick.value = NETWORK;
+  // A reload is the simplest way to guarantee no key, balance or simulation crosses networks.
+  pick.onchange = () => {
+    try { localStorage.setItem(NET_KEY, pick.value); } catch { pick.value = NETWORK; return fail(new Error("this browser blocks storage, so the network cannot be switched")); }
+    location.reload();
+  };
+  $("#real").hidden = NETWORK !== "mainnet";
   await initializePoseidon();
   client = await createSprClient({
-    solanaRpcUrl: `${location.origin}/rpc`,
-    indexerUrl: `${location.origin}/rpc/v1/spr`,
-    proverUrl: `${location.origin}/rpc/v1/spr`,
+    solanaRpcUrl: `${location.origin}/rpc/${NETWORK}`,
+    indexerUrl: `${location.origin}/rpc/${NETWORK}/v1/spr`,
+    proverUrl: `${location.origin}/rpc/${NETWORK}/v1/spr`,
     allowInsecureHttp: location.protocol === "http:",
     proverTee: SignedTeePolicy.forNetwork(NETWORK),
   } as never);
