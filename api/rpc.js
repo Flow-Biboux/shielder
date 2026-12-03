@@ -8,6 +8,10 @@ const UPSTREAM = "https://devnet.helius-rpc.com";
 const METHODS = new Set(["getAccountInfo", "getMultipleAccounts", "getBalance", "getLatestBlockhash", "getSignatureStatuses",
   "sendTransaction", "simulateTransaction", "getSlot", "getTokenAccountsByOwner", "getMinimumBalanceForRentExemption",
   "getEncryptedUtxosByTags", "getShieldedTransactionsByNullifiers", "getShieldedTransactionsByTags"]);
+// getProgramAccounts only for the SDK's SPL asset-registry scan (pool program, 48-byte accounts).
+const POOL = "ring1GaLCuJnkUMVkX2JeZLTTX17wKsV4fZmPVzXANW";
+const allowed = (m) => METHODS.has(m?.method) || (m?.method === "getProgramAccounts" && m.params?.[0] === POOL
+  && (m.params?.[1]?.filters ?? []).some((f) => String(f?.dataSize) === "48"));
 const PATH_OK = (p) => p === "/" || /^\/v1\/spr(\/[A-Za-z0-9_\/-]*)?$/.test(p);
 const FWD = new Set(["content-type", "accept", "x-sync", "x-async"]);
 const FWD_PREFIX = "spr-tee"; // HPKE envelope headers to the attested prover (ciphertext only)
@@ -25,7 +29,7 @@ export default async function handler(req, res) {
     body = Buffer.concat(chunks);
     if (path === "/" || !path.startsWith("/v1/spr/prove") && !path.startsWith("/v1/spr/attestation")) {
       let msgs; try { msgs = [JSON.parse(body.toString("utf8"))].flat(); } catch { res.status(400).json({ error: "bad json" }); return; }
-      const bad = msgs.find((m) => !METHODS.has(m?.method));
+      const bad = msgs.find((m) => !allowed(m));
       if (bad) { res.status(403).json({ error: "method not allowed: " + String(bad?.method) }); return; }
     }
   } else if (req.method !== "GET") { res.status(405).end(); return; }

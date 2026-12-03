@@ -81,8 +81,15 @@ async function connect(w: W.WsWallet) {
     conn = await W.connect(w);
     say(`<div class="card">Approve the message in your wallet. It starts with <code>TSPP/derive/v1</code>. It is not a transaction and costs nothing.</div>`);
     let sig: Uint8Array;
-    try { sig = await W.signMessage(conn, C.derivationMessage(conn.account.address)); }
+    const msg = C.derivationMessage(conn.account.address);
+    try { sig = await W.signMessage(conn, msg); }
     catch (e) { throw new Error(`The wallet did not sign the key message (${errText(e)}). Some wallets refuse to sign Privacy Rings key messages for other sites; if yours does, this app cannot read your private balance with it.`); }
+    // A wallet whose signatures are not deterministic would derive a different key next time, and anything
+    // shielded under this one would be stranded. Ask once more and refuse such wallets.
+    say(`<div class="card">Approve the same message once more. This checks your wallet always gives the same key.</div>`);
+    const again = await W.signMessage(conn, msg);
+    if (C.toHex(again) !== C.toHex(sig)) throw new Error("This wallet signed the same message differently twice. Its private key here would change every session, so it is not supported.");
+    again.fill(0);
     try { ctx = C.openWallet(client, conn.account.address, sig); }
     catch { throw new Error("The wallet returned a signature that is not a plain Ed25519 signature of the key message (it may have wrapped or altered the message). This wallet cannot be used here yet."); }
     sig.fill(0);
@@ -181,7 +188,7 @@ async function runSim(built: C.Built, dec = 9) {
   say(`<div class="card"><b>Simulation: ${esc(built.kind)} ${built.amount ? `${C.fmt(built.amount, dec)} ${esc(unit)}` : ""}</b> ${s.ok ? '<span class="ok">PASSED</span>' : '<span class="bad">FAILED</span>'} <span class="mut">${s.cu ?? "?"} compute units</span>
     ${s.err ? `<div class="bad">${esc(sj(s.err))}</div>${sj(s.err) === '"AccountNotFound"' ? `<div class="bad">This wallet has no ${C.CLUSTER} SOL for fees.</div>` : ""}` : ""}
     <table><tr><th></th><th>before</th><th>after</th></tr>${rows.map((r) => `<tr><td>${esc(r[0])}</td><td class="num">${esc(r[1])}</td><td class="num">${esc(r[2])}</td></tr>`).join("")}</table>
-    <div class="mut">Public SOL after comes from the simulation (fees included). Shielded after follows from the transaction as built; the program accepted it in simulation. ${s.ok ? "Nothing is signed until you press Sign and send." : "Sending is blocked."}</div>
+    <div class="mut">${s.ok ? "Public SOL after comes from the simulation (fees included). Shielded after follows from the transaction as built, which the program accepted in simulation. Nothing is signed until you press Sign and send." : `The program rejected this transaction in simulation${/"Custom":"1"/.test(sj(s.err)) ? " (insufficient funds)" : ""}. Sending is blocked; nothing was signed.`}</div>
     <details><summary>program logs</summary><pre>${esc(s.logs.slice(-12).join("\n"))}</pre></details></div>`);
   if (s.ok) {
     pending = { built, at: Date.now() };

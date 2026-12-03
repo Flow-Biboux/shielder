@@ -17,7 +17,7 @@ const results = []; const check = (n, ok, info = "") => { results.push(ok); cons
 
 const browser = await chromium.launch();
 const page = await browser.newPage();
-const errors = []; page.on("pageerror", (e) => errors.push(String(e))); page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+const errors = []; page.on("response", async (r) => { if (r.status() >= 400) console.log("HTTP", r.status(), r.url().replace(/api-key=[^&]+/, "api-key=KEY").slice(0, 120), (await r.text().catch(() => "")).slice(0, 160)); }); page.on("pageerror", (e) => errors.push(String(e))); page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
 await page.exposeFunction("__signMsg", (b64) => Buffer.from(edSign(null, Buffer.from(b64, "base64"), pk)).toString("base64"));
 await page.exposeFunction("__signTx", async (b64) => {
   const tx = getTransactionDecoder().decode(Buffer.from(b64, "base64"));
@@ -53,6 +53,8 @@ try {
   await page.waitForFunction(() => !/syncing/.test(document.querySelector("#hold")?.textContent ?? "syncing"), null, { timeout: 90000 });
   const s0 = await shielded();
   check("connect + derivation signature + balances shown", s0 > 0, `shielded SOL ${s0}`);
+  const rows = await page.locator("#hold > table > tbody > tr").count();
+  check("SPL token rows listed next to SOL (test mints from e2e-spl)", rows >= 3, `${rows - 1} asset rows`);
   check("registered wallet shown as registered", /Registered:/.test(await page.locator("#reg").innerText()));
   check("send disabled before simulation", await page.locator("#send").isDisabled());
 
