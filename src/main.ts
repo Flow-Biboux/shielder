@@ -73,7 +73,18 @@ function drawConnect() {
     ws.length ? ws.map((w, i) => `<button class="p" data-w="${i}">${w.icon ? `<img src="${esc(w.icon)}" alt="">` : ""}${esc(w.name)}</button>`).join("") : '<span class="mut">No Solana wallet found in this browser. Install Solflare, Phantom or Backpack and reload.</span>'
   }</div>
   <div class="mut">Your wallet will then ask you to sign one message (not a transaction, free). That signature is your standard Solana Privacy Rings key: the same key any wallet or app that follows the Helius SDK standard derives, so private balances you shielded there show up here. It stays in this tab and is never sent anywhere.</div></div><div id="out"></div>`;
-  document.querySelectorAll<HTMLElement>("button[data-w]").forEach((b) => (b.onclick = () => connect(ws[+b.dataset.w!])));
+  document.querySelectorAll<HTMLElement>("button[data-w]").forEach((b) => (b.onclick = () => (PROBE ? probe(ws[+b.dataset.w!]) : connect(ws[+b.dataset.w!]))));
+  if (PROBE) say(`<div class="card"><b>Wallet test mode</b>: the button above asks your wallet to sign a harmless plain text (it unlocks nothing). If the wallet signs it here but blocked the Shielder key message, the block is about the key message, not this site.</div>`);
+}
+
+// ?probe=1: sign a harmless plain message on this same domain, to tell a domain block from a key-message block.
+const PROBE = new URLSearchParams(location.search).has("probe");
+async function probe(w: W.WsWallet) {
+  try {
+    const c = await W.connect(w);
+    const sig = await W.signMessage(c, new TextEncoder().encode("Shielder wallet test (devnet).\nThis signature unlocks nothing and costs nothing."));
+    say(`<div class="card"><span class="ok">Signed.</span> ${esc(w.name)} signs a plain message on this site (${sig.length}-byte signature). So a block on the Shielder key message is about that message, not this domain.</div>`);
+  } catch (e) { say(`<div class="card bad">The wallet refused a harmless plain message too (${esc(errText(e))}). So the block is about this site (domain), not the key message.</div>`); }
 }
 
 async function connect(w: W.WsWallet) {
