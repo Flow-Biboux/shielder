@@ -69,12 +69,23 @@ function draw() {
 
 function drawConnect() {
   const ws = W.wallets();
+  const keep = document.querySelector("#out")?.innerHTML ?? ""; // a redraw (late wallets) must not wipe a message
   $("#app").innerHTML = `<div class="card"><b>Connect a wallet</b> <span class="mut">(set it to ${C.CLUSTER})</span><div class="row">${
     ws.length ? ws.map((w, i) => `<button class="p" data-w="${i}">${w.icon ? `<img src="${esc(w.icon)}" alt="">` : ""}${esc(w.name)}</button>`).join("") : '<span class="mut">No Solana wallet found in this browser. Install Solflare, Phantom or Backpack and reload.</span>'
   }</div>
   <div class="mut">Your wallet will then ask you to sign one message (not a transaction, free). That signature is your standard Solana Privacy Rings key: the same key any wallet or app that follows the Helius SDK standard derives, so private balances you shielded there show up here. It stays in this tab and is never sent anywhere.</div></div><div id="out"></div>`;
+  $("#out").innerHTML = keep;
   document.querySelectorAll<HTMLElement>("button[data-w]").forEach((b) => (b.onclick = () => (PROBE ? probe(ws[+b.dataset.w!]) : connect(ws[+b.dataset.w!]))));
   if (PROBE) say(`<div class="card"><b>Wallet test mode</b>: the button above asks your wallet to sign a harmless plain text (it unlocks nothing). If the wallet signs it here but blocked the Shielder key message, the block is about the key message, not this site.</div>`);
+}
+
+// Solflare blocks other sites from getting the Privacy Rings key message signed ("Scam site detected"),
+// while it signs plain messages here (checked with ?probe=1 on 12-03). Say so plainly instead of a generic error.
+/** An error whose message the app wrote for the user: shown as is, not passed through errText. */
+class Explained extends Error {}
+function keyRefused(wallet: string, why: string): string {
+  if (/solflare/i.test(wallet)) return `Solflare blocked the key message. Solflare does not let other sites read its Private Mode key, so balances you shielded in Solflare can only be used inside Solflare. To use Shielder, connect another wallet (Phantom, Jupiter, Backpack). Nothing was signed or sent.`;
+  return `${wallet} did not sign the key message (${why}). Some wallets refuse to sign Privacy Rings key messages for other sites; with this wallet, Shielder cannot read your private balance. Try another wallet. Nothing was signed or sent.`;
 }
 
 // ?probe=1: sign a harmless plain message on this same domain, to tell a domain block from a key-message block.
@@ -94,7 +105,7 @@ async function connect(w: W.WsWallet) {
     let sig: Uint8Array;
     const msg = C.derivationMessage(conn.account.address);
     try { sig = await W.signMessage(conn, msg); }
-    catch (e) { throw new Error(`The wallet did not sign the key message (${errText(e)}). Some wallets refuse to sign Privacy Rings key messages for other sites; if yours does, this app cannot read your private balance with it.`); }
+    catch (e) { throw new Explained(keyRefused(w.name, errText(e))); }
     // A wallet whose signatures are not deterministic would derive a different key next time, and anything
     // shielded under this one would be stranded. Ask once more and refuse such wallets.
     say(`<div class="card">Approve the same message once more. This checks your wallet always gives the same key.</div>`);
@@ -106,7 +117,7 @@ async function connect(w: W.WsWallet) {
     sig.fill(0);
     draw();
     await refresh(true);
-  } catch (e) { conn = null; ctx = null; drawConnect(); say(`<div class="card bad">${esc(errText(e))}</div>`); }
+  } catch (e) { conn = null; ctx = null; drawConnect(); say(`<div class="card bad">${esc(e instanceof Explained ? e.message : errText(e))}</div>`); }
 }
 
 async function refresh(full = false) {
