@@ -1,0 +1,92 @@
+// Real-browser test of the built page (npm run build, then `npx vite preview --port 4173` with HELIUS_API_KEY in the env).
+// A test wallet is registered through Wallet Standard; it signs in Node via exposeFunction,
+// so the devnet test secret (env DEVNET_TEST_SECRET) never enters the page. Devnet only.
+// Flow: connect -> derivation signature -> balances -> shield (simulate, sign, land) -> transfer
+// (simulate with real proof, sign, land) -> unshield (simulate, sign, land) -> negative checks.
+import { createRequire } from "node:module";
+const { chromium } = createRequire(import.meta.url)("playwright"); // preinstalled globally
+import { createKeyPairSignerFromPrivateKeyBytes, getBase58Encoder, getTransactionDecoder, getTransactionEncoder, signTransaction } from "@solana/kit";
+import { createPrivateKey, sign as edSign } from "node:crypto";
+
+const URL_ = process.argv[2] || "http://localhost:4173/";
+const secret = getBase58Encoder().encode(process.env.DEVNET_TEST_SECRET);
+const seed = new Uint8Array(secret.slice(0, 32)), pub = new Uint8Array(secret.slice(32, 64));
+const signer = await createKeyPairSignerFromPrivateKeyBytes(seed);
+const pk = createPrivateKey({ key: { kty: "OKP", crv: "Ed25519", d: Buffer.from(seed).toString("base64url"), x: Buffer.from(pub).toString("base64url") }, format: "jwk" });
+const results = []; const check = (n, ok, info = "") => { results.push(ok); console.log(`${ok ? "PASS" : "FAIL"} ${n} ${info}`); };
+
+const browser = await chromium.launch();
+const page = await browser.newPage();
+const errors = []; page.on("pageerror", (e) => errors.push(String(e))); page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+await page.exposeFunction("__signMsg", (b64) => Buffer.from(edSign(null, Buffer.from(b64, "base64"), pk)).toString("base64"));
+await page.exposeFunction("__signTx", async (b64) => {
+  const tx = getTransactionDecoder().decode(Buffer.from(b64, "base64"));
+  return Buffer.from(getTransactionEncoder().encode(await signTransaction([signer.keyPair], tx))).toString("base64");
+});
+await page.addInitScript(({ address, pubArr }) => {
+  const b = (u) => btoa(String.fromCharCode(...u)), u = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  const account = { address, publicKey: new Uint8Array(pubArr), chains: ["solana:devnet"], features: [] };
+  const wallet = { version: "1.0.0", name: "TestWallet", icon: "data:image/svg+xml;base64,PHN2Zy8+", chains: ["solana:devnet"], accounts: [account], features: {
+    "standard:connect": { version: "1.0.0", connect: async () => ({ accounts: [account] }) },
+    "solana:signMessage": { version: "1.0.0", signMessage: async ({ message }) => [{ signedMessage: message, signature: u(await window.__signMsg(b(message))) }] },
+    "solana:signTransaction": { version: "1.0.0", supportedTransactionVersions: ["legacy", 0], signTransaction: async ({ transaction }) => [{ signedTransaction: u(await window.__signTx(b(transaction))) }] },
+  } };
+  const reg = (api) => api.register(wallet);
+  window.addEventListener("wallet-standard:app-ready", (e) => reg(e.detail));
+  setTimeout(() => window.dispatchEvent(new CustomEvent("wallet-standard:register-wallet", { detail: reg })), 0);
+}, { address: signer.address, pubArr: [...pub] });
+
+const out = () => page.locator("#out").innerText();
+const shielded = async () => { const t = await page.locator("#hold").innerText(); const m = t.match(/SOL\s+([\d.]+)/); return m ? Number(m[1]) : 0; };
+const settle = () => page.waitForFunction(() => /Landed|bad/.test(document.querySelector("#out")?.innerHTML ?? ""), null, { timeout: 120000 });
+async function act(kind, amt, to = "") {
+  await page.selectOption("#act", kind); await page.fill("#amt", amt); if (kind !== "shield") await page.fill("#to", to);
+  await page.evaluate(() => { document.querySelector("#out").innerHTML = ""; });
+  await page.click("#sim");
+  await page.waitForFunction(() => /PASSED|FAILED|Not simulated/.test(document.querySelector("#out")?.textContent ?? ""), null, { timeout: 120000 });
+  return out();
+}
+try {
+  await page.goto(URL_);
+  await page.click("button[data-w]", { timeout: 15000 });
+  await page.waitForSelector("#hold", { timeout: 30000 });
+  await page.waitForFunction(() => !/syncing/.test(document.querySelector("#hold")?.textContent ?? "syncing"), null, { timeout: 90000 });
+  const s0 = await shielded();
+  check("connect + derivation signature + balances shown", s0 > 0, `shielded SOL ${s0}`);
+  check("registered wallet shown as registered", /Registered:/.test(await page.locator("#reg").innerText()));
+  check("send disabled before simulation", await page.locator("#send").isDisabled());
+
+  let t = await act("shield", "0.01");
+  check("shield simulation passes", /PASSED/.test(t), t.split("\n")[0]);
+  check("recipient field hidden for shield", await page.locator("#to-wrap").isHidden());
+  check("send enabled after passing simulation", !(await page.locator("#send").isDisabled()));
+  await page.fill("#amt", "0.011");
+  check("editing the form disables send", await page.locator("#send").isDisabled());
+  await act("shield", "0.01");
+  await page.click("#send"); await settle();
+  const s1 = await shielded();
+  check("shield landed, balance updated", /Landed/.test(await out()) && Math.abs(s1 - s0 - 0.01) < 1e-9, `${s0} -> ${s1}`);
+
+  t = await act("transfer", "0.003", signer.address);
+  check("transfer simulation passes (registered Solana address, real proof)", /PASSED/.test(t), t.split("\n")[0]);
+  await page.click("#send"); await settle();
+  check("transfer landed", /Landed/.test(await out()), (await out()).slice(0, 120));
+
+  await page.click("#refresh"); await page.waitForTimeout(5000);
+  const s2 = await shielded();
+  t = await act("unshield", "0.004");
+  check("unshield simulation passes", /PASSED/.test(t), t.split("\n")[0]);
+  await page.click("#send"); await settle();
+  const s3 = await shielded();
+  check("unshield landed, balance updated", /Landed/.test(await out()) && Math.abs(s2 - s3 - 0.004) < 1e-6, `${s2} -> ${s3}`);
+
+  t = await act("unshield", "999");
+  check("unshield above balance refused, nothing sent", /Not enough shielded/.test(t) && (await page.locator("#send").isDisabled()));
+  t = await act("shield", "9999");
+  check("shield above public balance fails simulation, send stays disabled", /FAILED/.test(t) && !/serialize/.test(t) && (await page.locator("#send").isDisabled()));
+  await page.screenshot({ path: process.env.SHOT || "shielder.png", fullPage: true });
+} catch (e) { check("browser flow", false, String(e).slice(0, 400)); await page.screenshot({ path: process.env.SHOT || "shielder.png", fullPage: true }).catch(() => {}); }
+check("no page errors", errors.length === 0, errors.slice(0, 3).join(" | ").slice(0, 400));
+await browser.close();
+console.log(`${results.filter(Boolean).length}/${results.length} passed`);
+process.exit(results.every(Boolean) ? 0 : 1);
