@@ -6,10 +6,12 @@ your wallet owns, including ones shielded in other apps that use the standard ke
 `main` is production. Work happens on branches, which Vercel deploys as previews.
 
 ## How it works
-- **Connect** a Wallet Standard wallet, then sign one message: the canonical Privacy Rings derivation
-  message (Solana off-chain message v0, payload `TSPP/derive/v1`). That signature is the key the Helius
-  SDK standard defines (`LocalKeys.fromDerivationSeed`), so any wallet or app that follows it derives the
-  same private identity. The SDK verifies the signature before deriving anything. The seed stays in the tab.
+- **Connect** a Wallet Standard wallet and sign the Shielder unlock message (plain text, twice: the wallet must
+  give the same key every time). SHA-256 of the signature is your Shielder key; it stays in the tab.
+- **Key source** opens balances made elsewhere, from the registry in `src/derivations.ts` (how each app
+  derives the key that owns its notes): the Privacy Rings standard (`TSPP/derive/v1`, Solflare Private Mode,
+  Jupiter) and the old Private Tx Simulator. Solflare blocks the standard key on other sites and Phantom
+  refuses its format; Jupiter Wallet signs it. Without a wallet, use the recovery command below.
 - **Balances**: syncs only this wallet's notes from the indexer (by view tag) and decrypts them in the
   browser: one row per mint, with its notes. Ring-bound notes are listed as view only.
 - **Shield / Unshield / Private transfer** (SOL and SPL tokens): build, then **simulate the exact
@@ -37,6 +39,17 @@ npx tsx scripts/e2e-spl.ts                    # SPL: new test mint, shield, unsh
 npm run build && npx vite preview --port 4173 # then, in another shell:
 node scripts/browser-e2e.mjs                  # the built page in Chromium with a Wallet Standard test wallet
 ```
+
+## Recover without a wallet (local, your machine)
+`scripts/recover.ts` derives the key of any registry entry from a Solana CLI keypair file, lists balances and
+notes, and with `--unshield-all` moves everything to the account's own address: simulated first, sent only after
+you type `yes`. The keypair never leaves the machine. Never paste a seed phrase or key into a website.
+```sh
+solana-keygen recover 'prompt://?key=0/0' -o ~/acct.json     # Solflare seed phrase -> keypair file (delete after)
+HELIUS_API_KEY=... npx tsx scripts/recover.ts --keypair ~/acct.json --source tspp                  # list
+HELIUS_API_KEY=... npx tsx scripts/recover.ts --keypair ~/acct.json --source tspp --unshield-all   # recover
+```
+`--cluster mainnet` reads and spends real funds: untested on mainnet.
 
 ## Deploy
 Vercel project `shielder` (framework Vite). Env: `HELIUS_API_KEY` (devnet key). Mainnet is not supported

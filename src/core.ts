@@ -24,9 +24,10 @@ export const SOL = SOL_MINT as string;
 /** owner = the connected wallet (pays fees). ring = the derived key that owns the notes, for sha256-text sources only. */
 export interface Ctx { client: any; owner: Address; keys: LocalKeys; wallet: Wallet; lastSlot: bigint | null; source: string; ring?: KeyPairSigner }
 
-export async function makeClient(solanaRpcUrl: string, extra: Record<string, unknown> = {}) {
+/** `network` other than CLUSTER is only for the local recovery command (scripts/recover.ts), never the web app. */
+export async function makeClient(solanaRpcUrl: string, extra: Record<string, unknown> = {}, network: "devnet" | "mainnet" = CLUSTER) {
   await initializePoseidon();
-  return createSprClient({ solanaRpcUrl, proverTee: SignedTeePolicy.forNetwork(CLUSTER), ...extra } as any);
+  return createSprClient({ solanaRpcUrl, proverTee: SignedTeePolicy.forNetwork(network), ...extra } as any);
 }
 
 /** The exact bytes the wallet must sign. */
