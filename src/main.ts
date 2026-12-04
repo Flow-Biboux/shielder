@@ -104,12 +104,24 @@ async function connect(w: W.WsWallet) {
     say(`<div class="card">Approve the message in your wallet. It starts with <code>TSPP/derive/v1</code>. It is not a transaction and costs nothing.</div>`);
     let sig: Uint8Array;
     const msg = C.derivationMessage(conn.account.address);
-    try { sig = await W.signMessage(conn, msg); }
-    catch (e) { throw new Explained(keyRefused(w.name, errText(e))); }
+    // Prefer the wallet's off-chain message feature (Solflare, Jupiter): the wallet builds the envelope itself.
+    // The key is only valid if the bytes it signed are exactly the SDK's derivation message, so compare them.
+    const viaOffchain = W.hasOffchain(conn);
+    const signKey = async (): Promise<Uint8Array> => {
+      if (!viaOffchain) return W.signMessage(conn!, msg);
+      const o = await W.signOffchain(conn!, C.DERIVATION_TEXT);
+      if (C.toHex(o.signed) !== C.toHex(msg)) {
+        o.signature.fill(0);
+        throw new Explained(`${w.name} signed the key text, but built a different message than the Privacy Rings standard (it signed ${o.signed.length} bytes starting ${C.toHex(o.signed.slice(0, 20))}…, the standard is ${msg.length} bytes starting ${C.toHex(msg.slice(0, 20))}…). That signature cannot open your private balance, so it was discarded. Nothing was sent.`);
+      }
+      return o.signature;
+    };
+    try { sig = await signKey(); }
+    catch (e) { if (e instanceof Explained) throw e; throw new Explained(keyRefused(w.name, errText(e))); }
     // A wallet whose signatures are not deterministic would derive a different key next time, and anything
     // shielded under this one would be stranded. Ask once more and refuse such wallets.
     say(`<div class="card">Approve the same message once more. This checks your wallet always gives the same key.</div>`);
-    const again = await W.signMessage(conn, msg);
+    const again = await signKey();
     if (C.toHex(again) !== C.toHex(sig)) throw new Error("This wallet signed the same message differently twice. Its private key here would change every session, so it is not supported.");
     again.fill(0);
     try { ctx = C.openWallet(client, conn.account.address, sig); }

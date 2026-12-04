@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)("playwright"); // preinstalled globally
 import { createKeyPairSignerFromPrivateKeyBytes, getBase58Encoder, getTransactionDecoder, getTransactionEncoder, signTransaction } from "@solana/kit";
 import { createPrivateKey, sign as edSign } from "node:crypto";
+import { ed25519DerivationMessage } from "@heliuslabs/spr/keypair";
 
 const URL_ = process.argv[2] || "http://localhost:4173/";
 const secret = getBase58Encoder().encode(process.env.DEVNET_TEST_SECRET);
@@ -19,6 +20,12 @@ const browser = await chromium.launch();
 const page = await browser.newPage();
 const errors = []; page.on("response", async (r) => { if (r.status() >= 400) console.log("HTTP", r.status(), r.url().replace(/api-key=[^&]+/, "api-key=KEY").slice(0, 120), (await r.text().catch(() => "")).slice(0, 160)); }); page.on("pageerror", (e) => errors.push(String(e))); page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
 await page.exposeFunction("__signMsg", (b64) => Buffer.from(edSign(null, Buffer.from(b64, "base64"), pk)).toString("base64"));
+// solana:signOffchainMessage, as Solflare/Jupiter expose it: returns the bytes it built (the SDK v0 message here) and the signature
+await page.exposeFunction("__signOff", (text) => {
+  if (text !== "TSPP/derive/v1") throw new Error("unexpected text");
+  const m = ed25519DerivationMessage(pub);
+  return [Buffer.from(m).toString("base64"), Buffer.from(edSign(null, Buffer.from(m), pk)).toString("base64")];
+});
 await page.exposeFunction("__signTx", async (b64) => {
   const tx = getTransactionDecoder().decode(Buffer.from(b64, "base64"));
   return Buffer.from(getTransactionEncoder().encode(await signTransaction([signer.keyPair], tx))).toString("base64");
@@ -29,6 +36,7 @@ await page.addInitScript(({ address, pubArr }) => {
   const wallet = { version: "1.0.0", name: "TestWallet", icon: "data:image/svg+xml;base64,PHN2Zy8+", chains: ["solana:devnet"], accounts: [account], features: {
     "standard:connect": { version: "1.0.0", connect: async () => ({ accounts: [account] }) },
     "solana:signMessage": { version: "1.0.0", signMessage: async ({ message }) => [{ signedMessage: message, signature: u(await window.__signMsg(b(message))) }] },
+    "solana:signOffchainMessage": { version: "1.0.0", supportedMessageVersions: [1], signOffchainMessage: async ({ message }) => { const [m, g] = await window.__signOff(message); return [{ signedOffchainMessage: u(m), signature: u(g) }]; } },
     "solana:signTransaction": { version: "1.0.0", supportedTransactionVersions: ["legacy", 0], signTransaction: async ({ transaction }) => [{ signedTransaction: u(await window.__signTx(b(transaction))) }] },
   } };
   const reg = (api) => api.register(wallet);

@@ -24,3 +24,10 @@ export async function signTransaction(c: Connected, transaction: Uint8Array): Pr
   const [o] = await c.wallet.features["solana:signTransaction"].signTransaction({ account: c.account, transaction, chain: `solana:${CHAIN}` });
   return new Uint8Array(o.signedTransaction);
 }
+/** Wallet Standard `solana:signOffchainMessage`: the wallet builds the off-chain envelope itself and returns the exact bytes it signed. */
+export const hasOffchain = (c: Connected) => !!c.wallet.features["solana:signOffchainMessage"];
+export async function signOffchain(c: Connected, text: string): Promise<{ signed: Uint8Array; signature: Uint8Array }> {
+  const f = c.wallet.features["solana:signOffchainMessage"];
+  const [o] = await f.signOffchainMessage({ messageVersion: 1, account: c.account, message: text, requiredSigners: [c.account.publicKey] });
+  return { signed: new Uint8Array(o.signedOffchainMessage), signature: new Uint8Array(o.signature) };
+}

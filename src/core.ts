@@ -28,6 +28,8 @@ export async function makeClient(solanaRpcUrl: string, extra: Record<string, unk
 }
 
 /** The exact bytes the wallet must sign. */
+/** The payload of the derivation message, for wallets that build the off-chain envelope themselves. */
+export const DERIVATION_TEXT = "TSPP/derive/v1";
 export const derivationMessage = (owner: string) => ed25519DerivationMessage(bs58ToBytes(owner) as any);
 
 /** Throws if `seed` is not the wallet's signature over the derivation message (the SDK verifies it). */
