@@ -4,6 +4,7 @@
 import { getTransactionDecoder, getTransactionEncoder, type Transaction } from "@solana/kit";
 import * as C from "./core";
 import * as W from "./wallet";
+import * as D from "./derivations";
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string) => document.querySelector(s) as T;
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
@@ -44,7 +45,9 @@ function draw() {
     <div><button id="refresh">Refresh</button> <button id="disc">Disconnect</button></div></div>
     <div>public <span class="n">${C.fmt(pubSol, 9)}</span> SOL</div>
     <div id="reg" class="mut"></div></div>
-  <div class="card"><b>Shielded balances</b> <span class="mut">(decrypted in this tab; only this wallet's notes are fetched, by view tag)</span>
+  <div class="card"><div class="row sp"><div><b>Shielded balances</b> <span class="mut">(decrypted in this tab; only this key's notes are fetched, by view tag)</span></div>
+    <div><label>key source</label><select id="src">${D.DERIVATIONS.map((d) => `<option value="${d.id}"${d.id === ctx!.source ? " selected" : ""}>${esc(d.label)}</option>`).join("")}</select></div></div>
+    <div class="mut">${esc(D.derivation(ctx.source).note)}</div>
     <div id="hold">${holdTable()}</div></div>
   <div class="card"><b>Action</b>
     <div class="row">
@@ -58,6 +61,7 @@ function draw() {
     <div class="mut">Simulation runs the exact transaction against live ${C.CLUSTER} state before you sign. Send stays disabled unless it passes.</div></div>
   <div id="out"></div>`;
   $("#refresh").onclick = () => refresh(true);
+  $<HTMLSelectElement>("#src").onchange = (ev) => { const id = (ev.target as HTMLSelectElement).value; $<HTMLSelectElement>("#src").value = ctx!.source; openSource(id); };
   $("#disc").onclick = () => { conn = null; ctx = null; pending = null; draw(); };
   $("#sim").onclick = simulateNow;
   $("#send").onclick = signAndSend;
@@ -73,7 +77,7 @@ function drawConnect() {
   $("#app").innerHTML = `<div class="card"><b>Connect a wallet</b> <span class="mut">(set it to ${C.CLUSTER})</span><div class="row">${
     ws.length ? ws.map((w, i) => `<button class="p" data-w="${i}">${w.icon ? `<img src="${esc(w.icon)}" alt="">` : ""}${esc(w.name)}</button>`).join("") : '<span class="mut">No Solana wallet found in this browser. Install Solflare, Phantom or Backpack and reload.</span>'
   }</div>
-  <div class="mut">Your wallet will then ask you to sign one message (not a transaction, free). That signature is your standard Solana Privacy Rings key: the same key any wallet or app that follows the Helius SDK standard derives, so private balances you shielded there show up here. It stays in this tab and is never sent anywhere.</div></div><div id="out"></div>`;
+  <div class="mut">Your wallet will then ask you to sign the Shielder unlock message twice (not a transaction, free). The signature derives your Shielder private key; it stays in this tab and is never sent anywhere. After connecting, "key source" opens balances made elsewhere: the Privacy Rings standard key (Solflare Private Mode, Jupiter) or the old Private Tx Simulator.</div></div><div id="out"></div>`;
   $("#out").innerHTML = keep;
   document.querySelectorAll<HTMLElement>("button[data-w]").forEach((b) => (b.onclick = () => (PROBE ? probe(ws[+b.dataset.w!]) : connect(ws[+b.dataset.w!]))));
   if (PROBE) say(`<div class="card"><b>Wallet test mode</b>: the button above asks your wallet to sign a harmless plain text (it unlocks nothing). If the wallet signs it here but blocked the Shielder key message, the block is about the key message, not this site.</div>`);
@@ -99,37 +103,60 @@ async function probe(w: W.WsWallet) {
 }
 
 async function connect(w: W.WsWallet) {
+  try { conn = await W.connect(w); }
+  catch (e) { conn = null; drawConnect(); return say(`<div class="card bad">${esc(errText(e))}</div>`); }
+  await openSource("shielder");
+}
+
+/** Signs the key message of one registry entry (twice: the wallet must give the same key every time), then opens it. */
+async function openSource(id: string) {
+  if (!conn || busy) return;
+  const d = D.derivation(id), w = conn.wallet;
   try {
-    conn = await W.connect(w);
-    say(`<div class="card">Approve the message in your wallet. It starts with <code>TSPP/derive/v1</code>. It is not a transaction and costs nothing.</div>`);
+    busy = true;
+    let sign: () => Promise<Uint8Array>;
+    if (d.how === "tspp") {
+      const msg = C.derivationMessage(conn.account.address);
+      // Prefer the wallet's off-chain message feature (Solflare, Jupiter): the wallet builds the envelope itself.
+      // The key is only valid if the bytes it signed are exactly the SDK's derivation message, so compare them.
+      sign = async () => {
+        if (!W.hasOffchain(conn!)) return W.signMessage(conn!, msg);
+        const o = await W.signOffchain(conn!, C.DERIVATION_TEXT);
+        if (C.toHex(o.signed) !== C.toHex(msg)) {
+          o.signature.fill(0);
+          throw new Explained(`${w.name} signed the key text, but built a different message than the Privacy Rings standard (it signed ${o.signed.length} bytes starting ${C.toHex(o.signed.slice(0, 20))}…, the standard is ${msg.length} bytes starting ${C.toHex(msg.slice(0, 20))}…). That signature cannot open your private balance, so it was discarded. Nothing was sent.`);
+        }
+        return o.signature;
+      };
+      say(`<div class="card">Approve the message in your wallet. It starts with <code>TSPP/derive/v1</code>. It is not a transaction and costs nothing.</div>`);
+    } else {
+      const bytes = new TextEncoder().encode(d.text!);
+      sign = () => W.signMessage(conn!, bytes);
+      say(`<div class="card">Approve the <b>${esc(d.label)}</b> unlock message in your wallet. It is not a transaction and costs nothing.</div>`);
+    }
     let sig: Uint8Array;
-    const msg = C.derivationMessage(conn.account.address);
-    // Prefer the wallet's off-chain message feature (Solflare, Jupiter): the wallet builds the envelope itself.
-    // The key is only valid if the bytes it signed are exactly the SDK's derivation message, so compare them.
-    const viaOffchain = W.hasOffchain(conn);
-    const signKey = async (): Promise<Uint8Array> => {
-      if (!viaOffchain) return W.signMessage(conn!, msg);
-      const o = await W.signOffchain(conn!, C.DERIVATION_TEXT);
-      if (C.toHex(o.signed) !== C.toHex(msg)) {
-        o.signature.fill(0);
-        throw new Explained(`${w.name} signed the key text, but built a different message than the Privacy Rings standard (it signed ${o.signed.length} bytes starting ${C.toHex(o.signed.slice(0, 20))}…, the standard is ${msg.length} bytes starting ${C.toHex(msg.slice(0, 20))}…). That signature cannot open your private balance, so it was discarded. Nothing was sent.`);
-      }
-      return o.signature;
-    };
-    try { sig = await signKey(); }
-    catch (e) { if (e instanceof Explained) throw e; throw new Explained(keyRefused(w.name, errText(e))); }
+    try { sig = await sign(); }
+    catch (e) { if (e instanceof Explained) throw e; throw new Explained(d.how === "tspp" ? keyRefused(w.name, errText(e)) : `${w.name} did not sign the ${d.label} unlock message (${errText(e)}). Nothing was signed or sent.`); }
     // A wallet whose signatures are not deterministic would derive a different key next time, and anything
     // shielded under this one would be stranded. Ask once more and refuse such wallets.
     say(`<div class="card">Approve the same message once more. This checks your wallet always gives the same key.</div>`);
-    const again = await signKey();
-    if (C.toHex(again) !== C.toHex(sig)) throw new Error("This wallet signed the same message differently twice. Its private key here would change every session, so it is not supported.");
+    const again = await sign();
+    if (C.toHex(again) !== C.toHex(sig)) throw new Explained("This wallet signed the same message differently twice. Its private key here would change every session, so it is not supported.");
     again.fill(0);
-    try { ctx = C.openWallet(client, conn.account.address, sig); }
-    catch { throw new Error("The wallet returned a signature that is not a plain Ed25519 signature of the key message (it may have wrapped or altered the message). This wallet cannot be used here yet."); }
+    let next: C.Ctx;
+    if (d.how === "tspp") {
+      try { next = C.openWallet(client, conn.account.address, sig); }
+      catch { throw new Explained("The wallet returned a signature that is not a plain Ed25519 signature of the key message (it may have wrapped or altered the message). This wallet cannot be used for this key."); }
+    } else next = await C.openTextKey(client, conn.account.address, sig, d.id);
     sig.fill(0);
+    ctx = next; registered = null; pending = null; hold = [];
+    busy = false;
     draw();
     await refresh(true);
-  } catch (e) { conn = null; ctx = null; drawConnect(); say(`<div class="card bad">${esc(e instanceof Explained ? e.message : errText(e))}</div>`); }
+  } catch (e) {
+    const m = `<div class="card bad">${esc(e instanceof Explained ? e.message : errText(e))}</div>`;
+    if (ctx) { draw(); refresh(); say(m); } else { conn = null; drawConnect(); say(m); }
+  } finally { busy = false; }
 }
 
 async function refresh(full = false) {
@@ -139,7 +166,7 @@ async function refresh(full = false) {
     pubSol = (await client.solanaRpc.getBalance(ctx.owner).send()).value as bigint;
     await C.sync(ctx);
     hold = await C.holdings(ctx);
-    if (registered === null) registered = !(await C.buildRegister(ctx).then((r) => !!r).catch(() => true));
+    if (registered === null && ctx.source === "tspp") registered = !(await C.buildRegister(ctx).then((r) => !!r).catch(() => true));
     const keep = { act: $<HTMLSelectElement>("#act")?.value, mint: $<HTMLSelectElement>("#mint")?.value, amt: $<HTMLInputElement>("#amt")?.value, to: $<HTMLInputElement>("#to")?.value, custom: $<HTMLInputElement>("#custom")?.value };
     const out = $("#out")?.innerHTML ?? "";
     draw();
@@ -163,6 +190,7 @@ function mintOptions(): string {
 }
 function drawReg() {
   const el = $("#reg"); if (!el) return;
+  if (ctx && ctx.source !== "tspp") { el.innerHTML = `To receive privately into this balance, share its shielded address: <code>${esc(C.toHex((ctx.keys.address() as any).toBytes()))}</code>`; return; }
   if (registered) { el.innerHTML = "Registered: people can pay you privately at your Solana address."; return; }
   el.innerHTML = `Not registered: people can only pay you privately with your shielded address. <button id="regbtn">Register (one transaction, rent)</button>`;
   $("#regbtn").onclick = async () => {
@@ -238,7 +266,7 @@ async function signAndSend() {
   try {
     busy = true;
     say(`<div class="card">Approve the ${esc(built.kind)} in your wallet…</div>`);
-    const bytes = new Uint8Array(getTransactionEncoder().encode(built.tx));
+    const bytes = new Uint8Array(getTransactionEncoder().encode(await C.cosign(ctx, built.tx))); // ring key first, then the wallet
     const signed = getTransactionDecoder().decode(await W.signTransaction(conn, bytes)) as Transaction;
     say(`<div class="card">Sent. Waiting for confirmation…</div>`);
     const sig = await C.sendSigned(ctx, signed);

@@ -5,7 +5,7 @@
 // (simulate with real proof, sign, land) -> unshield (simulate, sign, land) -> negative checks.
 import { createRequire } from "node:module";
 const { chromium } = createRequire(import.meta.url)("playwright"); // preinstalled globally
-import { createKeyPairSignerFromPrivateKeyBytes, getBase58Encoder, getTransactionDecoder, getTransactionEncoder, signTransaction } from "@solana/kit";
+import { createKeyPairSignerFromPrivateKeyBytes, getBase58Encoder, getTransactionDecoder, getTransactionEncoder, partiallySignTransaction } from "@solana/kit";
 import { createPrivateKey, sign as edSign } from "node:crypto";
 import { ed25519DerivationMessage } from "@heliuslabs/spr/keypair";
 
@@ -28,7 +28,7 @@ await page.exposeFunction("__signOff", (text) => {
 });
 await page.exposeFunction("__signTx", async (b64) => {
   const tx = getTransactionDecoder().decode(Buffer.from(b64, "base64"));
-  return Buffer.from(getTransactionEncoder().encode(await signTransaction([signer.keyPair], tx))).toString("base64");
+  return Buffer.from(getTransactionEncoder().encode(await partiallySignTransaction([signer.keyPair], tx))).toString("base64");
 });
 await page.addInitScript(({ address, pubArr }) => {
   const b = (u) => btoa(String.fromCharCode(...u)), u = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
@@ -59,6 +59,21 @@ try {
   await page.click("button[data-w]", { timeout: 15000 });
   await page.waitForSelector("#hold", { timeout: 30000 });
   await page.waitForFunction(() => !/syncing/.test(document.querySelector("#hold")?.textContent ?? "syncing"), null, { timeout: 90000 });
+  check("connect opens the Shielder key by default", (await page.locator("#src").inputValue()) === "shielder");
+  const k0 = await shielded();
+  let k = await act("shield", "0.01");
+  check("Shielder key: shield simulation passes", /PASSED/.test(k), k.split("\n")[0]);
+  await page.click("#send"); await settle();
+  const k1 = await shielded();
+  check("Shielder key: shield landed", /Landed/.test(await out()) && Math.abs(k1 - k0 - 0.01) < 1e-9, `${k0} -> ${k1}`);
+  k = await act("unshield", "0.005");
+  check("Shielder key: unshield simulation passes (ring key co-signs)", /PASSED/.test(k), k.split("\n")[0]);
+  await page.click("#send"); await settle();
+  const k2 = await shielded();
+  check("Shielder key: unshield landed", /Landed/.test(await out()) && Math.abs(k1 - k2 - 0.005) < 1e-6, `${k1} -> ${k2} ${(await out()).slice(0, 100)}`);
+  // switch to the Privacy Rings standard key
+  await page.selectOption("#src", "tspp");
+  await page.waitForFunction(() => document.querySelector("#src")?.value === "tspp" && !/syncing/.test(document.querySelector("#hold")?.textContent ?? "syncing"), null, { timeout: 90000 });
   const s0 = await shielded();
   check("connect + derivation signature + balances shown", s0 > 0, `shielded SOL ${s0}`);
   const rows = await page.locator("#hold > table > tbody > tr").count();

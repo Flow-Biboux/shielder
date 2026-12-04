@@ -7,9 +7,10 @@
 // elsewhere under this wallet's canonical identity show up here. The seed stays in this tab.
 import {
   getBase64EncodedWireTransaction, getSignatureFromTransaction, address, type Address, type Transaction,
+  createKeyPairSignerFromPrivateKeyBytes, partiallySignTransaction, type KeyPairSigner,
 } from "@solana/kit";
 import {
-  LocalKeys, SOL_MINT, Wallet, buildDepositTransaction, buildTransferTransaction,
+  LocalKeys, SOL_MINT, Wallet, ShieldedKeypair, SigningKey, buildDepositTransaction, buildTransferTransaction,
   buildWithdrawalTransaction, createSprClient, fetchAssetMetadata, initializePoseidon, syncWallet,
 } from "@heliuslabs/spr";
 import { buildRegistrationTransaction, resolveRegisteredAddress } from "@heliuslabs/spr/wallet";
@@ -20,7 +21,8 @@ import { ShieldedAddress, ed25519DerivationMessage } from "@heliuslabs/spr/keypa
 export const CLUSTER = "devnet" as const;
 export const SOL = SOL_MINT as string;
 
-export interface Ctx { client: any; owner: Address; keys: LocalKeys; wallet: Wallet; lastSlot: bigint | null }
+/** owner = the connected wallet (pays fees). ring = the derived key that owns the notes, for sha256-text sources only. */
+export interface Ctx { client: any; owner: Address; keys: LocalKeys; wallet: Wallet; lastSlot: bigint | null; source: string; ring?: KeyPairSigner }
 
 export async function makeClient(solanaRpcUrl: string, extra: Record<string, unknown> = {}) {
   await initializePoseidon();
@@ -35,7 +37,25 @@ export const derivationMessage = (owner: string) => ed25519DerivationMessage(bs5
 /** Throws if `seed` is not the wallet's signature over the derivation message (the SDK verifies it). */
 export function openWallet(client: any, owner: string, seed: Uint8Array): Ctx {
   const keys = LocalKeys.fromDerivationSeed({ solanaPublicKey: address(owner), derivationSeed: seed }, client.proofService);
-  return { client, owner: address(owner), keys, wallet: new Wallet({ identity: keys.address() }), lastSlot: null };
+  return { client, owner: address(owner), keys, wallet: new Wallet({ identity: keys.address() }), lastSlot: null, source: "tspp" };
+}
+
+/** sha256-text sources (see derivations.ts): seed = SHA-256(signature over the text). */
+export async function openTextKey(client: any, owner: string, sig: Uint8Array, source: string): Promise<Ctx> {
+  const seed = new Uint8Array(await crypto.subtle.digest("SHA-256", sig as BufferSource));
+  try {
+    const kp = ShieldedKeypair.fromKeypair(SigningKey.fromEd25519Bytes(seed as any));
+    const ring = await createKeyPairSignerFromPrivateKeyBytes(seed);
+    const keys = LocalKeys.fromKeypair(kp, client.proofService);
+    return { client, owner: address(owner), keys, wallet: new Wallet({ identity: keys.address() }), lastSlot: null, source, ring };
+  } finally { seed.fill(0); }
+}
+
+/** Adds the ring key's signature when the transaction needs it (spends from a sha256-text source). */
+export async function cosign(c: Ctx, tx: Transaction): Promise<Transaction> {
+  const sigs = (tx as any).signatures ?? {};
+  if (c.ring && c.ring.address in sigs && !sigs[c.ring.address]) return (await partiallySignTransaction([c.ring.keyPair], tx)) as any;
+  return tx;
 }
 
 export async function sync(c: Ctx) {
@@ -158,6 +178,7 @@ export async function simulate(c: Ctx, tx: Transaction): Promise<Sim> {
 
 /** Sends an already signed transaction, waits for confirmation, resyncs. Returns the signature. */
 export async function sendSigned(c: Ctx, signed: Transaction): Promise<string> {
+  signed = await cosign(c, signed);
   await c.client.solanaRpc.sendTransaction(getBase64EncodedWireTransaction(signed), { encoding: "base64", preflightCommitment: "confirmed" }).send();
   const sig = getSignatureFromTransaction(signed);
   const slot = await c.client.confirmTransaction(sig);
